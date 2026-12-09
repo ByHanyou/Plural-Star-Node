@@ -11,7 +11,7 @@ This is a separate program from the Plural Star app. It is built directly on [go
     <img src="https://img.buymeacoffee.com/button-api/?text=Support+PS&amp;emoji=%E2%98%95&amp;slug=PluralStar&amp;button_colour=151929&amp;font_colour=ffffff&amp;font_family=Cookie&amp;outline_colour=ffffff&amp;coffee_colour=FFDD00" alt="Support Plural Star on Buy Me a Coffee" />
   </a>
   &nbsp;
-  <a href="https://discord.gg/FFQw33cu8m">
+  <a href="https://discord.gg/ayEVpKEXCr">
     <img src="https://img.shields.io/badge/Discord-Join%20Us-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join our Discord" />
   </a>
 </p>
@@ -94,7 +94,7 @@ See `config.yaml.example`. Key fields:
 | `psk_path` | 32-byte pre-shared key file (required for `private`) |
 | `network_id` | namespacing string (required for `custom_public`) |
 | `bootstrap_peers` | multiaddr list; required for `private`/`custom_public` |
-| `api_host` | API bind address; `127.0.0.1` (default, local only) or `0.0.0.0` to allow the app to connect over the network |
+| `api_host` | API bind address, defaulting to `127.0.0.1` for a same-host HTTPS reverse proxy |
 | `api_port` / `api_token` | API port and bearer token |
 | `listen_addrs` | libp2p listen multiaddrs |
 | `relay_enabled` | whether this node forwards traffic for others |
@@ -108,25 +108,47 @@ See `config.yaml.example`. Key fields:
 - **Private**: PSK-enforced via libp2p `pnet`. Nodes without the matching key cannot complete the handshake. No DHT or public discovery; bootstrap peers must be specified. **Runs TCP-only:** go-libp2p's QUIC transport does not support private networks, so QUIC is disabled automatically when a PSK is set.
 - **Custom public**: open join scoped under `plural-star/<network_id>`, separate from the global network.
 
+## HTTPS setup
+
+Point your hostname's DNS records at the server. With deSEC, keep the hostname there and terminate TLS on the server's reverse proxy. This example uses Caddy on the same host as the node:
+
+```caddyfile
+node.example.com {
+    @app path /health /nodes /networks /send /ws /rendezvous/*
+    handle @app {
+        reverse_proxy 127.0.0.1:7523
+    }
+
+    handle {
+        respond 404
+    }
+}
+```
+
+Allow inbound TCP 443 (HTTPS and WebSocket upgrades) and TCP 80 for Caddy's HTTP redirect and certificate validation. Keep TCP 7523 internal and access `/config` and `/invite/*` locally. If you run a separate push gateway, keep its `/gw/*` proxy route pointed at that service.
+
+Deploy this node alongside an app build that supports signed relay sessions. Older clients need to update before they can connect.
+
 ## API
 
-When `api_token` is set (private / custom_public only), all endpoints require `Authorization: Bearer <api_token>` (WebSocket clients may instead pass `?token=<api_token>`). On a public node the token is always empty and every endpoint is open.
+When `api_token` is set, relay requests and WebSocket upgrades require `Authorization: Bearer <api_token>`. Public nodes use signed relay sessions without a shared API token.
 
 | Method | Path | Description |
 |---|---|---|
 | GET | `/health` | Node status, peer ID, mode, network ID, connected node/app counts, uptime, `version` |
 | GET | `/nodes` | Connected libp2p nodes with RTT |
-| GET | `/peers` | Known online app peers (from routing table) |
 | GET | `/networks` | Known public networks (from discovery cache) |
-| POST | `/send` | Send a packet: `{sender_peer_id, recipient_peer_id, payload(base64), packet_id?}` → `{status, packet_id}`. `status` says what the node did: `delivered` (an app with that peer id is connected to this node; 200), `forwarded` (handed to the recipient's node; 202), `held` (no route right now, kept for later delivery; 202) or `duplicate` (this `packet_id` was routed before; 200). Reuse the returned `packet_id` when sending the same packet through other nodes so duplicates are deduped end-to-end |
+| POST | `/send` | Send a packet with `X-Relay-Session` and `{sender_peer_id, recipient_peer_id, payload, packet_id?, ephemeral?}`. The payload is base64. Returns HTTP 202 with `{status: "queued", packet_id}` for each accepted packet regardless of routing outcome. Reuse an explicit packet ID when sending the same packet through other nodes. Set `ephemeral` for packets that should be dropped when there is no route. |
 | POST | `/invite/generate` | Generate a private-network invite (private mode only). Operator only: needs the `api_token`, or a caller on the local machine when none is set |
 | POST | `/invite/accept` | Accept an invite; writes PSK + bootstrap, requires restart. Operator only (as above) and the body must be sent as `application/json` |
 | GET | `/config` | Current config (secrets redacted). Operator only (as above) |
 | POST | `/rendezvous/register` | Publish a signed, short-lived pairing record under a namespace |
 | GET | `/rendezvous/lookup` | Look up pairing records: `?namespace=<ns>` |
-| GET | `/ws` | WebSocket; pass `?peer_id=<app peer id>` to register |
+| GET | `/ws` | WebSocket with `?peer_id=<app peer id>` and the signed handshake below |
 
-WebSocket events (node → app), each a JSON object with a `type`: `packet_received`, `peer_online`, `peer_offline`, `node_connected`, `node_disconnected`.
+The node sends `{type: "auth_challenge", nonce}`. The app signs the UTF-8 string `plural-star:relay-auth:v1:` followed by the nonce with its PeerID private key and sends `{type: "auth_response", signature}` with a base64 signature. The node replies with `{type: "auth_ready", session}`. Use that session only while this WebSocket is open.
+
+After authentication, the node sends JSON events of type `packet_received`, `node_connected`, or `node_disconnected`.
 
 Every error body is `{"error": "<text>", "code": "<MACHINE_CODE>"}`; the generic codes are `BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`, `CONFLICT`, `TOO_LARGE`, `UNSUPPORTED_MEDIA_TYPE`, `RATE_LIMITED`, `INTERNAL` and `UNAVAILABLE`, and any other HTTP status is reported as `HTTP_<status>`.
 
@@ -161,7 +183,7 @@ Or create a Task Scheduler task that runs `plural-star-node.exe --config config.
 
 A public bootstrap node must be reachable from the internet at a stable address.
 
-**1. Forward the port.** On your router, forward **TCP and UDP 4001** and **TCP 7523** to the node's LAN IP.
+**1. Forward the port.** On your router, forward **TCP and UDP 4001** to the node's LAN IP and **TCP 443** to the HTTPS reverse proxy for apps.
 
 **2. Announce your public address.** Set `announce_addrs` in `config.yaml` to your public IP. This is what other nodes use to reach you, and it also stops the node advertising local-only addresses:
 

@@ -22,6 +22,7 @@ func TestPacketRoundTrip(t *testing.T) {
 		RecipientID: []byte("recipient"),
 		Payload:     []byte("opaque encrypted blob"),
 		Timestamp:   time.Now().UnixMilli(),
+		Ephemeral:   true,
 	}
 	b, err := orig.Marshal()
 	if err != nil {
@@ -32,8 +33,17 @@ func TestPacketRoundTrip(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	if got.ID != orig.ID || string(got.Payload) != string(orig.Payload) ||
-		string(got.RecipientID) != string(orig.RecipientID) || got.Timestamp != orig.Timestamp {
+		string(got.RecipientID) != string(orig.RecipientID) || got.Timestamp != orig.Timestamp || got.Ephemeral != orig.Ephemeral {
 		t.Fatalf("round-trip mismatch: got %+v want %+v", got, orig)
+	}
+}
+
+func TestEphemeralPacketSkipsHoldQueue(t *testing.T) {
+	q := &Queue{lim: QueueLimits{EntryTTL: time.Hour, MaxSenders: 500, MaxRecipients: 10000, MaxBytes: 64 << 20, SweepInterval: time.Hour}, items: make(map[peer.ID]map[string]queuedPacket)}
+	m := &Manager{queue: q}
+	m.hold(test.RandPeerIDFatal(t), &Packet{SenderID: []byte("s"), RecipientID: []byte("r"), Payload: []byte("x"), Ephemeral: true})
+	if q.Bytes() != 0 {
+		t.Fatal("ephemeral packet reached the hold queue")
 	}
 }
 

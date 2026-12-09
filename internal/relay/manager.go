@@ -87,6 +87,9 @@ func NewManager(ctx context.Context, h host.Host, ps *pubsub.PubSub, gossipPrefi
 func (m *Manager) Router() *Router { return m.router }
 
 func (m *Manager) hold(recipient peer.ID, p *Packet) {
+	if p.Ephemeral {
+		return
+	}
 	if !m.queue.Put(recipient, p) {
 		slog.Warn("relay: packet dropped, hold queue full", "recipient", recipient)
 	}
